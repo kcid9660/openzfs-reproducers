@@ -84,7 +84,8 @@ all_ids() {	# every reproducer, or only ONLY_IDS (space separated) when set;
 	    if [ -n "${ONLY_IDS:-}" ]; then grep -xF -f <(printf '%s\n' $ONLY_IDS); else cat; fi
 }
 all_targets() { (cd "$T/bases" && for d in */base.conf; do echo "${d%/base.conf}"; done); }
-linux_targets() { local t; for t in $(all_targets); do [ "$(tconf "$t" OS)" = Linux ] && [ "$(tarch "$t")" = x86_64 ] && echo "$t"; done; }
+# the default set leaves out OPTIN targets (docs/targets.md, "Opt-in targets")
+linux_targets() { local t; for t in $(all_targets); do [ "$(tconf "$t" OS)" = Linux ] && [ "$(tarch "$t")" = x86_64 ] && [ -z "$(tconf "$t" OPTIN)" ] && echo "$t"; done; }
 targets_of() {	# the targets a reproducer is built for
 	local t ts skip; ts=$(rconf "$1" TARGETS); skip=" $(rconf "$1" SKIP_TARGETS) "
 	[ -n "$ts" ] || ts=$(linux_targets)

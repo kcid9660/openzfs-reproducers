@@ -86,6 +86,15 @@ Not in the matrix: upstream's optional platforms (`centos-stream9/10`,
    include base.conf) and checks every reproducer on it. The new images get
    new tags (the kernel is in the tag); the old ones stay.
 
+## Opt-in targets
+
+A target whose base.conf sets `OPTIN='DATE: why'` is left out of the default
+target set, but is current: a reproducer builds on it
+only when its `reproducer.conf` names it in `TARGETS`. Use it for a kernel
+that matters to one bug, such as `ubuntu24k155` (Ubuntu 24.04's 6.8.0-155,
+the first kernel line with `super_set_uuid()` but no VFS `FS_IOC_GETFSUUID`
+handler), so the other reproducers aren't built on it too.
+
 ## Adding a target
 
 Add `bases/NAME/base.conf` with `OS`, `ARCH`, `DISTRO`, `USERLAND`, `FAMILY`,

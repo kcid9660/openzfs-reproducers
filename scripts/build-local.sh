@@ -32,6 +32,7 @@ if [ ${#ts[@]} -eq 0 ]; then
 	for d in bases/*/base.conf; do
 		t=${d#bases/}; t=${t%/base.conf}
 		[ "$t" = ubuntu24 ] && continue
+		grep -q '^OPTIN=' "$d" && continue
 		grep -q '^OS=.\?Linux' "$d" && ts+=("$t")
 	done
 fi
