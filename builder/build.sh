@@ -22,7 +22,8 @@
 #   builder/build.sh zfs-kmod TARGET REPO@SHA [CONFIGURE...]     OpenZFS modules
 #   builder/build.sh zfs-for ID TARGET...     the OpenZFS halves ID needs
 #   builder/build.sh payload ID               what ID's payload.sh builds (work/payload/ID)
-#   builder/build.sh demo ID                  the demo disk (work/demos/ID)
+#   builder/build.sh demo ID [TARGET|USERLAND]   the demo disk (work/demos/ID;
+#                                             another architecture's: work/demos-ARCH/ID)
 #   builder/build.sh disks ID TARGET...       the build disks
 #   builder/build.sh images ID TARGET...      runtime, userland, kernel, demo, build layers
 #   builder/build.sh check ID TARGET [LABEL...]   podman run IMAGE --check (+ --disk)
@@ -69,6 +70,17 @@ cfgtag() { printf '%s' "$*" | cksum | cut -d' ' -f1; }
 hashof() { (cd "$T" && cat "$@" | sha256sum | cut -c1-16); }
 tarch() { local a; a=$(tconf "$1" ARCH); echo "${a:-x86_64}"; }
 plat() { case $1 in x86_64) echo linux/amd64 ;; aarch64) echo linux/arm64 ;; *) echo "linux/$1" ;; esac; }
+uarch() { local a; a=$(uconf "$1" ARCH); echo "${a:-x86_64}"; }
+# another architecture (the arm64 targets, docs/targets.md): its builders run
+# under qemu-user, its demo disk (compiled helpers) is work/demos-ARCH/ID and
+# its userland's images sit on the runtime layer with its qemu
+# (runtime/Containerfile.ARCH, tag_uruntime)
+demodir() {	# ID TARGET|USERLAND
+	local a=x86_64
+	if [ -f "$T/bases/$2/base.conf" ]; then [ "$(tconf "$2" OS)" = Linux ] && a=$(tarch "$2")
+	else a=$(uarch "$2"); fi
+	if [ "$a" = x86_64 ]; then echo "$DEMOS/$1"; else echo "$WORK/demos-$a/$1"; fi
+}
 # OCI tags: [A-Za-z0-9_][A-Za-z0-9_.-]{0,127}
 tagsafe() { printf '%s' "$1" | tr -c 'A-Za-z0-9_.-' '_'; }
 kver() { tagsafe "$(tconf "$1" KERNEL)"; }
@@ -237,6 +249,21 @@ tag_of() {
 }
 img_of() { if [ "$2" = try ]; then echo "$TRY_IMAGE:$(tag_of "$@")"; else echo "$IMAGE:$(tag_of "$@")"; fi; }
 tag_runtime() { echo "$IMAGE:runtime-$(hashof runtime/Containerfile runtime/prune.sh runtime/zfs-repro-vm | cut -c1-12)"; }
+# the runtime of userland U: x86_64's is the runtime; another architecture's
+# is an optional layer on it with that qemu (runtime/Containerfile.ARCH)
+tag_uruntime() {
+	local a; a=$(uarch "$1")
+	if [ "$a" = x86_64 ]; then tag_runtime
+	else echo "$IMAGE:runtime-$a-$(hashof runtime/Containerfile runtime/prune.sh runtime/zfs-repro-vm "runtime/Containerfile.$a" "runtime/zfs-repro-qemu-$a" "runtime/zfs-repro-vm-$a.sed" | cut -c1-12)"; fi
+}
+uruntime_build() {	# U: build U's runtime layer if it is not the runtime
+	local a; a=$(uarch "$1")
+	[ "$a" = x86_64 ] && return 0
+	$PODMAN image exists "$(tag_uruntime "$1")" ||
+	    $PODMAN build -q -t "$(tag_uruntime "$1")" --build-arg RUNTIME="$(tag_runtime)" \
+	        -f "$T/runtime/Containerfile.$a" "$T/runtime" >/dev/null
+	echo "image $(tag_uruntime "$1")"
+}
 tag_userland() { echo "$IMAGE:userland-$1-$(cat "$WORK/userlands/$1/hash")"; }
 tag_kernel() { echo "$IMAGE:kernel-$1-$(kver "$1")"; }
 tag_kernel_ext() { echo "$IMAGE:kernel-$1-$(kver "$1")-ext-$(cat "$WORK/targets/$1-ext/hash")"; }
@@ -296,9 +323,11 @@ inb() {	# inb T|u-U CMD...: run CMD in that builder container
 	$PODMAN run --rm --platform "$(plat "${a:-x86_64}")" --network=host -v "$T:/src:ro" -v "$WORK:/work" \
 	    ${BUILD_TMPFS:+--tmpfs "/tmp:rw,exec,size=$BUILD_TMPFS"} \
 	    -e KERNEL="$k" -e SOURCE_DATE_EPOCH=0 -e MAKEJOBS="${MAKEJOBS:-}" -e EXTRA="${EXTRA:-}" \
-	    -e ARCH="${a:-x86_64}" -e DISTRO="$d" -e SNAPSHOT="$s" \
+	    $([ "${a:-x86_64}" = x86_64 ] && printf '%s ' -e ARCH=x86_64) -e DISTRO="$d" -e SNAPSHOT="$s" \
 	    "$(builder_img "$b")" "$@"
 }
+# (no ARCH for another architecture: kbuild reads ARCH, arm64 there, and the
+# builder's uname -m is the guest's anyway)
 
 # ---- userland, targets, OpenZFS ---------------------------------------------
 cmd_userland() {
@@ -307,7 +336,8 @@ cmd_userland() {
 	# cached only while its inputs (userland.sh, ...) are unchanged
 	[ -f "$o/base.qcow2" ] && [ "$(cat "$o/hash" 2>/dev/null)" = "$h" ] && { echo "userland $u: cached"; return; }
 	rm -rf "$o.tmp"
-	inb "u-$u" bash /src/builder/in/userland.sh "$u" "/work/userlands/$u.tmp"
+	if [ "$(uarch "$u")" = x86_64 ]; then inb "u-$u" bash /src/builder/in/userland.sh "$u" "/work/userlands/$u.tmp"
+	else inb "u-$u" bash /src/builder/in/userland-arch.sh "$u" "/work/userlands/$u.tmp"; fi
 	echo "$h" >"$o.tmp/hash"
 	rm -rf "$o"; mv "$o.tmp" "$o"
 }
@@ -317,10 +347,13 @@ cmd_kernel() {
 	[ -f "$WORK/userlands/$u/busybox" ] || cmd_userland "$u"
 	rm -rf "$o.tmp"
 	inb "$t" bash /src/builder/in/kernel.sh "$t" "/work/targets/$t.tmp" "/work/userlands/$u/busybox"
+	# another architecture: a vmlinuz qemu -kernel can boot (kernel-arch.sh)
+	[ "$(tarch "$t")" = x86_64 ] || inb "$t" bash /src/builder/in/kernel-arch.sh "/work/targets/$t.tmp"
 	{
 		echo "USERLAND='$u'"
 		# another architecture: the qemu and machine the runtime uses for it
 		for k in QEMU MACHINE; do [ -n "$(tconf "$t" $k)" ] && echo "$k='$(tconf "$t" $k)'"; done
+		[ "$(tarch "$t")" = x86_64 ] || echo "ARCH='$(tarch "$t")'"
 	} >>"$o.tmp/base.conf"
 	rm -rf "$o"; mv "$o.tmp" "$o"
 }
@@ -397,10 +430,14 @@ cmd_zfs() {	# user|kmod U|T REPO@SHA CONFIGURE...
 	local m=$1 b=$2 rs=$3 d; shift 3
 	d=$(zdir "$m" "$b" "$rs" "$@")
 	[ -f "$d/pkg/build.txt" ] && { echo "cached: ${d#"$WORK"/}"; return; }
-	case $m in
-	user) inb "u-$b" bash /src/builder/in/zfs.sh user "${rs%@*}" "${rs##*@}" "/work/${d#"$WORK"/}" "$@" ;;
-	kmod) inb "$b" bash /src/builder/in/zfs.sh kmod "${rs%@*}" "${rs##*@}" "/work/${d#"$WORK"/}" "$@" ;;
-	esac
+	local bb=$b a; [ "$m" = user ] && bb=u-$b
+	case $m in user) a=$(uarch "$b") ;; *) a=$(tarch "$b") ;; esac
+	inb "$bb" bash /src/builder/in/zfs.sh "$m" "${rs%@*}" "${rs##*@}" "/work/${d#"$WORK"/}" "$@" && return 0
+	# under qemu-user (another architecture) a configure test or a compile
+	# fails now and then for no reason of its own: one more try
+	[ "$a" != x86_64 ] || return 1
+	echo "zfs-$m $b ${rs##*@}: failed under emulation ($a); trying once more" >&2
+	inb "$bb" bash /src/builder/in/zfs.sh "$m" "${rs%@*}" "${rs##*@}" "/work/${d#"$WORK"/}" "$@"
 }
 rextra() {	# TOOLS, with @zts expanded (builder/zts-tools.txt)
 	local w
@@ -462,12 +499,15 @@ cmd_payload() {	# ID: build what payload.sh makes, for every target
 	done
 	mv "$idx.tmp" "$idx"
 }
-cmd_demo() {
-	local id=$1 u f pl=; u=${2:-$(root_userland "$id" "$(targets_of "$id" | head -1)")}; f=$(resfile "$id")
+cmd_demo() {	# ID [TARGET|USERLAND]
+	local id=$1 u f pl= d
+	if [ -n "${2:-}" ] && [ -f "$T/bases/$2/base.conf" ]; then u=$(root_userland "$id" "$2")
+	else u=${2:-$(root_userland "$id" "$(targets_of "$id" | head -1)")}; fi
+	f=$(resfile "$id") d=$(demodir "$id" "$u")
 	cmd_userland_any "$u"
 	resolve_id "$id" || exit 1
 	if [ -f "$T/reproducers/$id/payload.sh" ]; then cmd_payload "$id"; pl=/work/payload/$(idtag "$id")/index; fi
-	inb "$(ubuilder "$u")" bash /src/builder/in/demo-disk.sh "$id" "/src/reproducers/$id" "/work/userlands/$u" "/work/demos/$id" "/work/${f#"$WORK"/}" $pl
+	inb "$(ubuilder "$u")" bash /src/builder/in/demo-disk.sh "$id" "/src/reproducers/$id" "/work/userlands/$u" "/work/${d#"$WORK"/}" "/work/${f#"$WORK"/}" $pl
 }
 cmd_disks() {	# ID TARGET...: each label's build disk for each target
 	local id=$1 t l u du dk o d; shift
@@ -563,7 +603,8 @@ cmd_images() {	# ID TARGET...
 		rm -rf "$ctx/u"; mkdir -p "$ctx/u/base"
 		cp -p "$WORK/userlands/$u/base.qcow2" "$ctx/u/base/"; cp -p "$WORK/userlands/$u/SOURCES.txt" "$ctx/u/"
 		chmod 644 "$ctx/u/base/base.qcow2"
-		$PODMAN build -q --timestamp 0 -t "$(tag_userland "$u")" --build-arg FROM="$(tag_runtime)" \
+		uruntime_build "$u"
+		$PODMAN build -q --timestamp 0 -t "$(tag_userland "$u")" --build-arg FROM="$(tag_uruntime "$u")" \
 		    --label org.opencontainers.image.source="$SRCURL" \
 		    --label org.opencontainers.image.description="zfs-repro userland $u (no kernel, no reproducer)" \
 		    -f "$T/builder/Containerfile.userland" "$ctx/u" >/dev/null
@@ -586,7 +627,7 @@ cmd_images() {	# ID TARGET...
 		fi
 		# demo: the same layer content for every target and build
 		rm -rf "$ctx/d"; mkdir -p "$ctx/d/repro" "$ctx/d/sources"
-		D=$DEMOS/$id
+		D=$(demodir "$id" "$t")
 		cp -p "$D/repro.conf" "$D/demo.sh" "$ctx/d/repro/"
 		for f in demo.qcow2 inspect.sh host.sh; do [ -f "$D/$f" ] && cp -p "$D/$f" "$ctx/d/repro/"; done
 		cp -p "$D/SOURCES.txt" "$ctx/d/sources/"
@@ -665,7 +706,7 @@ cmd_check() {	# ID TARGET [LABEL...]: --check every image; RESULTS_FILE gets one
 		echo "== $(tag_of "$id" "$l" "$t") --check ${CHECK_ARGS:-}"
 		lrc=0
 		# shellcheck disable=SC2046,SC2086
-		out=$($PODMAN run --rm $(kvm_args) -v "$runs:/runs" "$(img_of "$id" "$l" "$t")" --check ${CHECK_ARGS:-} ${VERBOSE:+--verbose} 2>&1) || lrc=1
+		out=$($PODMAN run --rm $([ "$(tarch "$t")" = x86_64 ] && kvm_args) -v "$runs:/runs" "$(img_of "$id" "$l" "$t")" --check ${CHECK_ARGS:-} ${VERBOSE:+--verbose} 2>&1) || lrc=1
 		echo "$out"
 		res=$(echo "$out" | grep -a -E '^(RESULT |PANIC: |no RESULT line|SUMMARY )' | tail -1)
 		if [ "$lrc" = 0 ] && [ -n "$(rconf "$id" "EXPECT_INSPECT_$l")" ]; then
@@ -673,7 +714,7 @@ cmd_check() {	# ID TARGET [LABEL...]: --check every image; RESULTS_FILE gets one
 			if [ -n "$disk" ]; then
 				echo "== $(tag_of "$id" "$l" "$t") --disk $disk --check"
 				# shellcheck disable=SC2046
-				$PODMAN run --rm $(kvm_args) -v "$runs:/runs" "$(img_of "$id" "$l" "$t")" --disk "$disk" --check ${VERBOSE:+--verbose} 2>&1 || lrc=1
+				$PODMAN run --rm $([ "$(tarch "$t")" = x86_64 ] && kvm_args) -v "$runs:/runs" "$(img_of "$id" "$l" "$t")" --disk "$disk" --check ${VERBOSE:+--verbose} 2>&1 || lrc=1
 			fi
 		fi
 		[ -n "${RESULTS_FILE:-}" ] && printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$t" "$l" "$([ $lrc = 0 ] && echo pass || echo fail)" "$(tag_of "$id" "$l" "$t")" "$res" "$(cmd_inputs "$id" "$t")" >>"$RESULTS_FILE"
@@ -935,9 +976,17 @@ cmd_key() {	# cache keys: what each output depends on
 	             echo "userland-$( { hashof builder/in/userland-ext.sh builder/in/fio.sh builder/in/zvol_name.c "userlands/$2/userland.conf"; cmd_key userland "$(uconf "$2" PARENT)"; } | sha256sum | cut -c1-16)"
 	             return
 	          fi
-	     echo "userland-$(hashof builder/in/userland.sh builder/in/demo-common.sh "builder/Containerfile.$(uconf "$2" FAMILY)" "userlands/$2/userland.conf")" ;;
+	     if [ "$(uarch "$2")" = x86_64 ]; then
+	     echo "userland-$(hashof builder/in/userland.sh builder/in/demo-common.sh "builder/Containerfile.$(uconf "$2" FAMILY)" "userlands/$2/userland.conf")"
+	     else	# another architecture: also the script that runs userland.sh for it
+	     echo "userland-$(hashof builder/in/userland.sh builder/in/demo-common.sh "builder/Containerfile.$(uconf "$2" FAMILY)" "userlands/$2/userland.conf" builder/in/userland-arch.sh)"
+	     fi ;;
 	kernel-ext) echo "kernel-ext-$2-$(kver "$2")-$( { hashof builder/in/kernel-ext.sh builder/in/kernel-ext-modules.sh; cmd_key kernel "$2"; cmd_key userland "$(xuserland_of "$2")"; } | sha256sum | cut -c1-16)" ;;
-	kernel) echo "kernel-$2-$(kver "$2")-$(hashof builder/in/kernel.sh builder/in/kernel-stage.sh "builder/Containerfile.$(tconf "$2" FAMILY)" "bases/$2/base.conf")" ;;
+	kernel) if [ "$(tarch "$2")" = x86_64 ]; then
+	        echo "kernel-$2-$(kver "$2")-$(hashof builder/in/kernel.sh builder/in/kernel-stage.sh "builder/Containerfile.$(tconf "$2" FAMILY)" "bases/$2/base.conf")"
+	        else	# another architecture: also kernel-arch.sh
+	        echo "kernel-$2-$(kver "$2")-$(hashof builder/in/kernel.sh builder/in/kernel-stage.sh "builder/Containerfile.$(tconf "$2" FAMILY)" "bases/$2/base.conf" builder/in/kernel-arch.sh)"
+	        fi ;;
 	builder) case $2 in
 	         u-*) echo "builder-$2-$(hashof "builder/Containerfile.$(uconf "${2#u-}" FAMILY)" builder/in/kernel-stage.sh "userlands/${2#u-}/userland.conf")" ;;
 	         *) echo "builder-$2-$(hashof builder/in/kernel-stage.sh "builder/Containerfile.$(tconf "$2" FAMILY)" "bases/$2/base.conf")" ;;
@@ -1006,6 +1055,10 @@ all)
 	done
 	cmd_zfs_for "$id" "${ts[@]}"
 	cmd_demo "$id"
+	# another architecture's targets: a demo disk of their own (work/demos-ARCH)
+	for t in $(for t in "${ts[@]}"; do [ "$(tconf "$t" OS)" = Linux ] && [ "$(tarch "$t")" != x86_64 ] && echo "$t"; done | awk '!s[$0]++'); do
+		[ "$(demodir "$id" "$t")" = "$(demodir "$id" "$(targets_of "$id" | head -1)")" ] || cmd_demo "$id" "$t"
+	done
 	cmd_disks "$id" "${ts[@]}"
 	cmd_images "$id" "${ts[@]}"
 	rc=0; for t in "${ts[@]}"; do cmd_check "$id" "$t" || rc=1; done; exit $rc ;;

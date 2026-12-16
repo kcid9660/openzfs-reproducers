@@ -1,0 +1,25 @@
+#!/bin/bash
+# zfs-repro-qemu-aarch64: qemu-system-aarch64 for the arm64 targets
+# (bases/*-arm64k, QEMU=zfs-repro-qemu-aarch64), in the :runtime-aarch64
+# layer only.  zfs-repro-vm builds the command line it builds for x86_64,
+# and this maps the parts the virt machine does differently:
+#   -serial chardev:X   the virt machine has one UART (a PL011, ttyAMA0), so
+#                       each becomes a PCI 16550 (-device pci-serial), which
+#                       Linux numbers ttyS0, ttyS1, ttyS2 in that order: the
+#                       root shell, the kernel log and the zr channel, as on
+#                       x86_64 (the userland and zr are unchanged)
+#   accel=kvm, -cpu host  KVM can't run an arm64 guest on an x86_64 host:
+#                       always TCG, -cpu max (with the cheaper
+#                       implementation-defined pointer authentication)
+# Disk hotplug (zr trigger unplug/plug) is not available: the virt
+# machine's root PCIe bus can't hotplug.
+a=()
+while [ $# -gt 0 ]; do
+	case $1 in
+	-serial) case $2 in chardev:*) a+=(-device "pci-serial,chardev=${2#chardev:}"); shift 2; continue ;; esac ;;
+	-machine) a+=(-machine "${2/accel=kvm/accel=tcg}"); shift 2; continue ;;
+	-cpu) case $2 in host | max) a+=(-cpu max,pauth-impdef=on) ;; *) a+=(-cpu "$2") ;; esac; shift 2; continue ;;
+	esac
+	a+=("$1"); shift
+done
+exec qemu-system-aarch64 "${a[@]}"

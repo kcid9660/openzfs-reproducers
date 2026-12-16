@@ -1,0 +1,25 @@
+# The optional arm64 runtime layer: the runtime plus qemu-system-aarch64,
+# for the arm64 targets (bases/*-arm64k).  Only the arm64 userland's images
+# are built FROM it (builder/build.sh tag_uruntime), so x86_64 images don't
+# carry it.  There is no KVM for arm64 guests on x86_64 hosts: these VMs
+# always run under TCG.
+# - prune.sh deleted the shared libraries qemu-system-x86_64 doesn't use
+#   while apk still lists their packages: reinstall the package of any
+#   library qemu-system-aarch64 is missing.
+# - zfs-repro-qemu-aarch64 adapts zfs-repro-vm's x86_64 command line (the
+#   bases name it in QEMU).
+# - zfs-repro-vm, in this layer only (zfs-repro-vm-aarch64.sed): always TCG
+#   for these bases, with the timeouts 20x the reproducer's (ZFS_REPRO_TMULT
+#   overrides), without its advice to pass /dev/kvm.
+ARG RUNTIME
+FROM ${RUNTIME}
+RUN apk add --no-cache qemu-system-aarch64 >/dev/null && \
+    for l in $(ldd /usr/bin/qemu-system-aarch64 2>&1 | sed -n 's/^\t*\([^ ]*\) => not found.*/\1/p; s/.*Error loading shared library \([^:]*\):.*/\1/p'); do \
+	p=$(apk info -q --who-owns "/usr/lib/$l" 2>/dev/null | head -1); [ -n "$p" ] || p=$(apk info -q --who-owns "/lib/$l" | head -1); \
+	echo "restoring $l ($p)"; apk fix -q --reinstall "${p%%-[0-9]*}" >/dev/null; \
+    done && ldd /usr/bin/qemu-system-aarch64 >/dev/null && /usr/bin/qemu-system-aarch64 --version | head -1
+COPY zfs-repro-qemu-aarch64 /usr/local/bin/zfs-repro-qemu-aarch64
+COPY zfs-repro-vm-aarch64.sed /tmp/zfs-repro-vm-aarch64.sed
+RUN sed -i -f /tmp/zfs-repro-vm-aarch64.sed /zfs-repro/bin/zfs-repro-vm && rm /tmp/zfs-repro-vm-aarch64.sed && \
+    grep -q 'zfs-repro-qemu-aarch64' /zfs-repro/bin/zfs-repro-vm && bash -n /zfs-repro/bin/zfs-repro-vm
+LABEL org.opencontainers.image.description="zfs-repro runtime with qemu-system-aarch64 (TCG; no reproducer)"

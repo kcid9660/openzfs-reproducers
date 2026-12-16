@@ -156,6 +156,12 @@ the same small userland (Ubuntu 24.04's busybox, bash and libraries), so the
 OpenZFS tools are built once per commit. [docs/targets.md](docs/targets.md)
 has the details and how to move a target to a newer kernel.
 
+Opt-in targets, built only for reproducers that name them: `ubuntu24k155`
+(6.8.0-155-generic), and `ubuntu26-arm64k` / `ubuntu24-arm64k`, Ubuntu's
+arm64 kernels with 64 KiB pages (7.0.0-34-generic-64k, 6.8.0-142-generic-64k)
+on an arm64 build of the userland. Those run under software emulation only
+(no `--device /dev/kvm`); see docs/targets.md, "arm64 with 64K pages".
+
 ## Tags
 
 | tag | what |
