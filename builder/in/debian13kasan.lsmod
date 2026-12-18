@@ -1,0 +1,102 @@
+# Modules kept by localmodconfig for the debian13kasan target (lsmod of a
+# Debian 13 6.12.121 VM with zfs, btrfs, xfs, loop, nfsd, scsi_debug, ... loaded)
+nfsd                 1015808  0
+auth_rpcgss           192512  1 nfsd
+nfs_acl                12288  1 nfsd
+lockd                 163840  1 nfsd
+grace                  12288  2 nfsd,lockd
+sunrpc                880640  4 nfsd,auth_rpcgss,lockd,nfs_acl
+nbd                    65536  0
+brd                    12288  0
+zram                   49152  0
+lz4hc_compress         20480  1 zram
+sd_mod                 81920  0
+lz4_compress           24576  1 zram
+sg                     45056  0
+scsi_debug            151552  0
+dm_mod                221184  0
+tun                    69632  0
+overlay               217088  0
+xfs                  2605056  0
+loop                   45056  0
+binfmt_misc            28672  1
+zfs                  6631424  0
+spl                   159744  1 zfs
+intel_rapl_msr         20480  0
+intel_rapl_common      53248  1 intel_rapl_msr
+intel_uncore_frequency_common    16384  0
+skx_edac_common        28672  0
+nfit                   81920  1 skx_edac_common
+libnvdimm             241664  1 nfit
+cfg80211             1404928  0
+rfkill                 40960  2 cfg80211
+isofs                  57344  0
+cdrom                  81920  1 isofs
+kvm_intel             417792  0
+kvm                  1409024  1 kvm_intel
+irqbypass              12288  1 kvm
+crct10dif_pclmul       12288  1
+ghash_clmulni_intel    16384  0
+sha512_ssse3           53248  0
+sha256_ssse3           32768  1
+sha1_ssse3             32768  0
+aesni_intel           122880  0
+gf128mul               16384  1 aesni_intel
+crypto_simd            16384  1 aesni_intel
+cryptd                 28672  2 crypto_simd,ghash_clmulni_intel
+nls_ascii              12288  1
+nls_cp437              16384  1
+rapl                   20480  0
+vfat                   24576  1
+fat                   102400  1 vfat
+evdev                  28672  2
+button                 24576  0
+virtio_balloon         32768  0
+joydev                 24576  0
+drm                   774144  0
+configfs               69632  1
+efi_pstore             12288  0
+nfnetlink              20480  2
+vsock_loopback         12288  0
+vmw_vsock_virtio_transport_common    61440  1 vsock_loopback
+vmw_vsock_vmci_transport    45056  0
+vsock                  61440  3 vmw_vsock_virtio_transport_common,vsock_loopback,vmw_vsock_vmci_transport
+vmw_vmci              110592  1 vmw_vsock_vmci_transport
+efivarfs               28672  1
+qemu_fw_cfg            20480  0
+ip_tables              28672  0
+x_tables               53248  1 ip_tables
+autofs4                61440  2
+ext4                 1146880  1
+crc16                  12288  1 ext4
+mbcache                16384  1 ext4
+jbd2                  200704  1 ext4
+crc32c_generic         12288  0
+btrfs                2162688  0
+xor                    20480  1 btrfs
+raid6_pq              122880  1 btrfs
+libcrc32c              12288  2 btrfs,xfs
+ahci                   53248  0
+libahci                61440  1 ahci
+iTCO_wdt               16384  1
+intel_pmc_bxt          16384  1 iTCO_wdt
+libata                471040  2 libahci,ahci
+iTCO_vendor_support    12288  1 iTCO_wdt
+xhci_pci               24576  0
+psmouse               221184  0
+xhci_hcd              364544  1 xhci_pci
+scsi_mod              331776  4 sd_mod,scsi_debug,libata,sg
+i2c_i801               36864  0
+watchdog               49152  1 iTCO_wdt
+virtio_net            118784  0
+crc32_pclmul           12288  0
+net_failover           24576  1 virtio_net
+i2c_smbus              16384  1 i2c_i801
+usbcore               413696  2 xhci_hcd,xhci_pci
+serio_raw              16384  0
+scsi_common            16384  5 scsi_mod,sd_mod,scsi_debug,libata,sg
+lpc_ich                28672  0
+virtio_blk             36864  2
+crc32c_intel           16384  3
+failover               12288  1 net_failover
+usb_common             16384  2 xhci_hcd,usbcore

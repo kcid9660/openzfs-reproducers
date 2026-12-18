@@ -1,0 +1,76 @@
+# Builder for a Debian KASAN target (FAMILY=debiankasan, bases/debian13kasan):
+# rebuilds a Debian kernel from Debian's own patched source with KASAN and
+# list/object/slab debugging, and builds the OpenZFS modules against it.
+#   - KERNEL_SRC (base.conf): linux-source-X and DEBIAN_KERNEL's
+#     linux-headers package, fetched from snapshot.debian.org by SHA1 and
+#     checked against SHA1 and SHA256;
+#   - config: DEBIAN_KERNEL's .config (from the headers package) ->
+#     localmodconfig with in/debian13kasan.lsmod -> merge_config.sh with
+#     in/debian13kasan.config -> no debug info -> olddefconfig.
+#     CONFIG_LOCALVERSION in the fragment makes `uname -r` = KERNEL;
+#   - keeps a trimmed build tree in /usr/src/linux-KERNEL (as
+#     Containerfile.kernelorg does) for the OpenZFS modules, which kbuild
+#     instruments with the kernel's KASAN flags.
+# The boot path (virtio_blk, ext4) stays modular as in Debian's kernel, so
+# kernel.sh packs an initramfs as for debian13.  /kernel/env also exports
+# KCFLAGS for the OpenZFS module build (see the end of this file).
+ARG IMAGE
+FROM ${IMAGE}
+ARG KERNEL
+ARG DEBIAN_KERNEL
+ARG KERNEL_SRC
+ENV DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
+COPY in/kernel-stage.sh /usr/local/bin/
+COPY in/debian13kasan.config in/debian13kasan.lsmod /usr/local/share/
+RUN apt-get update -qq && \
+    apt-get install -y -qq --no-install-recommends build-essential autoconf automake libtool \
+	gawk pkg-config git ca-certificates python3 kmod xz-utils zstd cpio file curl \
+	bc bison flex libelf-dev libssl-dev rsync >/dev/null && \
+    rm -rf /var/lib/apt/lists/* && \
+    mkdir -p /tmp/kb /tmp/k/root/boot /kernel && cd /tmp/kb && \
+    set -- $KERNEL_SRC && : >/kernel/pkg.txt && \
+    while [ $# -ge 3 ]; do \
+	curl -fsSL -o "$1" "https://snapshot.debian.org/file/$2" && \
+	echo "$2  $1" | sha1sum -c --quiet && echo "$3  $1" | sha256sum -c --quiet && \
+	dpkg -x "$1" x && \
+	echo "$(dpkg-deb -f "$1" Package Version Source | tr '\n' ' ') https://snapshot.debian.org/file/$2 sha256:$3" >>/kernel/pkg.txt && \
+	rm -f "$1" && shift 3; done && \
+    tar -xaf x/usr/src/linux-source-*.tar.xz && S=$(echo linux-source-*) && \
+    cp "x/usr/src/linux-headers-$DEBIAN_KERNEL/.config" "$S/.config" && \
+    rm -rf x && cd "$S" && \
+    grep -v '^#' /usr/local/share/debian13kasan.lsmod >/tmp/lsmod && \
+    yes '' | make -s LSMOD=/tmp/lsmod localmodconfig >/dev/null 2>&1 && \
+    scripts/kconfig/merge_config.sh -m .config /usr/local/share/debian13kasan.config >/dev/null && \
+    scripts/config --disable DEBUG_INFO --disable DEBUG_INFO_DWARF5 --disable DEBUG_INFO_DWARF4 \
+	--disable DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT --enable DEBUG_INFO_NONE && \
+    make -s olddefconfig && \
+    for o in KASAN KASAN_GENERIC KASAN_INLINE DEBUG_LIST DEBUG_OBJECTS SLUB_DEBUG KFENCE VIRTIO_PCI; do \
+	grep -qx "CONFIG_$o=y" .config || { echo "debiankasan: CONFIG_$o is not y" >&2; exit 1; }; done && \
+    for o in VIRTIO_BLK EXT4_FS VIRTIO_NET BLK_DEV_LOOP; do \
+	grep -qE "^CONFIG_$o=(y|m)" .config || { echo "debiankasan: CONFIG_$o is off" >&2; exit 1; }; done && \
+    make -s -j"$(nproc)" bzImage modules && \
+    [ "$(make -s kernelrelease)" = "$KERNEL" ] || { echo "kernelrelease $(make -s kernelrelease) != $KERNEL" >&2; exit 1; } && \
+    make -s INSTALL_MOD_PATH=/tmp/k/root INSTALL_MOD_STRIP=1 modules_install && \
+    cp arch/x86/boot/bzImage "/tmp/k/root/boot/vmlinuz-$KERNEL" && \
+    H="/usr/src/linux-$KERNEL" && mkdir -p "$H" && \
+    cp -a .config Makefile Module.symvers System.map "$H/" && \
+    cp -a scripts include "$H/" && \
+    mkdir -p "$H/arch/x86/kernel" "$H/kernel" "$H/tools/objtool" && \
+    cp -a arch/x86/Makefile* arch/x86/include "$H/arch/x86/" && \
+    cp -a arch/x86/kernel/asm-offsets.s "$H/arch/x86/kernel/" && \
+    cp -a kernel/Makefile "$H/kernel/" && \
+    cp -a tools/objtool/objtool "$H/tools/objtool/" && \
+    find . -name 'Kconfig*' -exec install -Dm644 {} "$H/{}" \; && \
+    find "$H/scripts" "$H/include" -name '*.o' -delete && \
+    echo "REBUILT-with-the-config-of $DEBIAN_KERNEL .config + localmodconfig(debian13kasan.lsmod $(sha256sum /usr/local/share/debian13kasan.lsmod | cut -c1-16)) + debian13kasan.config($(sha256sum /usr/local/share/debian13kasan.config | cut -c1-16)) - debug info" >>/kernel/pkg.txt && \
+    kernel-stage.sh "$KERNEL" /tmp/k/root "$H" "$H" && \
+    cd / && rm -rf /tmp/kb /tmp/k /tmp/lsmod
+# OpenZFS master's bundled zstd (1.5.7, since bbcddb127a) turns its ASan
+# poisoning on when the compiler defines __SANITIZE_ADDRESS__, which gcc does
+# for KASAN too, and then calls __asan_poison_memory_region(), which KASAN
+# doesn't provide: modpost fails with "undefined!".  KCFLAGS (kbuild adds it
+# to every module object) turns zstd's detection off; zfs.sh sources this
+# file before configure and make.  2.4.x's zstd 1.4.5 doesn't look at the
+# macro, so this changes nothing there.
+RUN printf '%s\n' '# debiankasan: zstd 1.5.7 must not use user-space ASan poisoning under KASAN' \
+	'export KCFLAGS=-DZSTD_ADDRESS_SANITIZER=0' >>/kernel/env

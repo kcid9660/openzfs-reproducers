@@ -95,6 +95,25 @@ that matters to one bug, such as `ubuntu24k155` (Ubuntu 24.04's 6.8.0-155,
 the first kernel line with `super_set_uuid()` but no VFS `FS_IOC_GETFSUUID`
 handler), so the other reproducers aren't built on it too.
 
+- `debian13kasan`: Debian 13's 6.12.121 (`6.12.121+deb13-amd64`, the kernel
+  of openzfs/zfs#20239's reporter) rebuilt with KASAN (generic, inline),
+  `DEBUG_LIST`, `DEBUG_OBJECTS`, `SLUB_DEBUG`, `DEBUG_VM` and KFENCE;
+  `uname -r` is `6.12.121+deb13-kasan`. `builder/Containerfile.debiankasan`
+  (FAMILY=debiankasan) fetches Debian's `linux-source-6.12` and the
+  `linux-headers` package (for its `.config`) from snapshot.debian.org,
+  pinned by SHA1 and SHA256 in `KERNEL_SRC`, cuts the modules down with
+  `localmodconfig` to `builder/in/debian13kasan.lsmod`, merges
+  `builder/in/debian13kasan.config`, turns debug info off, and builds bzImage
+  and the modules with Debian 13's gcc. It keeps a trimmed build tree in
+  `/usr/src/linux-KERNEL` (as `kernelorg` does), and kbuild builds the
+  OpenZFS modules against it with the kernel's KASAN instrumentation. The
+  boot path stays modular, as in Debian's kernel, so it has an initramfs.
+  The two `builder/in` files are in its builder's and kernel layer's cache
+  keys (`famfiles` in builder/build.sh). The fragment is the same as
+  zfs-bug-hunt's `repros/i20239/kasan.config`. For soak reproducers that
+  watch the kernel log for KASAN reports; expect the guest to run 2-3 times
+  slower than on `debian13`.
+
 ## arm64 with 64K pages (opt-in)
 
 `ubuntu26-arm64k` (Ubuntu 26.04's `7.0.0-34-generic-64k`) and

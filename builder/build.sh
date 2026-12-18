@@ -68,6 +68,8 @@ uconf() { [ -f "$T/userlands/$1/userland.conf" ] || { echo "no userland $1" >&2;
 rconf() { [ -f "$T/reproducers/$1/reproducer.conf" ] || { echo "no reproducer $1" >&2; exit 1; }; conf "$T/reproducers/$1/reproducer.conf" "$2"; }
 cfgtag() { printf '%s' "$*" | cksum | cut -d' ' -f1; }
 hashof() { (cd "$T" && cat "$@" | sha256sum | cut -c1-16); }
+# files a builder family reads besides its Containerfile (in its cache keys)
+famfiles() { case $(tconf "$1" FAMILY) in debiankasan) echo builder/in/debian13kasan.config builder/in/debian13kasan.lsmod ;; esac; }
 tarch() { local a; a=$(tconf "$1" ARCH); echo "${a:-x86_64}"; }
 plat() { case $1 in x86_64) echo linux/amd64 ;; aarch64) echo linux/arm64 ;; *) echo "linux/$1" ;; esac; }
 uarch() { local a; a=$(uconf "$1" ARCH); echo "${a:-x86_64}"; }
@@ -296,7 +298,8 @@ cmd_builder() {	# T (a target) or u-U (a userland)
 	     $PODMAN build -q --platform "$(plat "$(tarch "$b")")" -t "$(builder_img "$b")" \
 	         --build-arg IMAGE="$(tconf "$b" IMAGE)" --build-arg SNAPSHOT="$(tconf "$b" SNAPSHOT)" \
 	         --build-arg KERNEL="$(tconf "$b" KERNEL)" --build-arg KERNEL_RPMS="$(tconf "$b" KERNEL_RPMS)" \
-	         --build-arg APKVER="$(tconf "$b" APKVER)" -f "$cf" "$T/builder" >/dev/null ;;
+	         --build-arg APKVER="$(tconf "$b" APKVER)" --build-arg DEBIAN_KERNEL="$(tconf "$b" DEBIAN_KERNEL)" \
+	         --build-arg KERNEL_SRC="$(tconf "$b" KERNEL_SRC)" -f "$cf" "$T/builder" >/dev/null ;;
 	esac
 	echo "builder image $(builder_img "$b")"
 }
@@ -983,13 +986,13 @@ cmd_key() {	# cache keys: what each output depends on
 	     fi ;;
 	kernel-ext) echo "kernel-ext-$2-$(kver "$2")-$( { hashof builder/in/kernel-ext.sh builder/in/kernel-ext-modules.sh; cmd_key kernel "$2"; cmd_key userland "$(xuserland_of "$2")"; } | sha256sum | cut -c1-16)" ;;
 	kernel) if [ "$(tarch "$2")" = x86_64 ]; then
-	        echo "kernel-$2-$(kver "$2")-$(hashof builder/in/kernel.sh builder/in/kernel-stage.sh "builder/Containerfile.$(tconf "$2" FAMILY)" "bases/$2/base.conf")"
+	        echo "kernel-$2-$(kver "$2")-$(hashof builder/in/kernel.sh builder/in/kernel-stage.sh "builder/Containerfile.$(tconf "$2" FAMILY)" $(famfiles "$2") "bases/$2/base.conf")"
 	        else	# another architecture: also kernel-arch.sh
-	        echo "kernel-$2-$(kver "$2")-$(hashof builder/in/kernel.sh builder/in/kernel-stage.sh "builder/Containerfile.$(tconf "$2" FAMILY)" "bases/$2/base.conf" builder/in/kernel-arch.sh)"
+	        echo "kernel-$2-$(kver "$2")-$(hashof builder/in/kernel.sh builder/in/kernel-stage.sh "builder/Containerfile.$(tconf "$2" FAMILY)" $(famfiles "$2") "bases/$2/base.conf" builder/in/kernel-arch.sh)"
 	        fi ;;
 	builder) case $2 in
 	         u-*) echo "builder-$2-$(hashof "builder/Containerfile.$(uconf "${2#u-}" FAMILY)" builder/in/kernel-stage.sh "userlands/${2#u-}/userland.conf")" ;;
-	         *) echo "builder-$2-$(hashof builder/in/kernel-stage.sh "builder/Containerfile.$(tconf "$2" FAMILY)" "bases/$2/base.conf")" ;;
+	         *) echo "builder-$2-$(hashof builder/in/kernel-stage.sh "builder/Containerfile.$(tconf "$2" FAMILY)" $(famfiles "$2") "bases/$2/base.conf")" ;;
 	         esac ;;
 	zfs-user) u=$2 rs=$3; shift 3
 	     echo "zfs-user-$u-${rs##*@}-$(cfgtag "$EXTRA" "$@")-$(hashof builder/in/zfs.sh "userlands/$u/userland.conf")" ;;
