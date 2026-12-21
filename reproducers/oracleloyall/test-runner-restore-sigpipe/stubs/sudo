@@ -1,0 +1,4 @@
+#!/bin/sh
+# fake sudo for a root container: drop sudo's own options
+while [ $# -gt 0 ]; do case "$1" in -n|-E) shift;; -u) shift 2;; --preserve-env=*) shift;; *) break;; esac; done
+exec "$@"

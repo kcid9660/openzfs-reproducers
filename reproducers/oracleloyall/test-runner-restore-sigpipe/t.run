@@ -1,0 +1,7 @@
+[DEFAULT]
+quiet = False
+user = root
+timeout = 120
+
+[/demo/tests]
+tests = ['sigpipe_subshell', 'leave_process']
