@@ -1,0 +1,2 @@
+repro: the #20346 head (amotin/zfs unreserve)
+fixed: the #20346 head plus the review's suggestion (scn_async_frees_this_txg != 0 before the pool-wide check)
