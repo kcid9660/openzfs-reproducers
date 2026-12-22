@@ -54,7 +54,7 @@ zlibs="libblkid.so.1 libuuid.so.1 libudev.so.1 libz.so.1 libcrypto.so.3 libssl.s
 		ldd "$f" 2>/dev/null | grep -o '/[^ ]*' || true
 	done
 	for l in $zlibs; do
-		r=$(ldconfig -p | awk -v l="$l" '$1 == l && /x86-64/ { print $NF; exit }')
+		r=$(ldconfig -p | awk -v l="$l" '$1 == l && /x86-64/ && !f { print $NF; f = 1 }')
 		[ -n "$r" ] || { echo "no $l in the builder" >&2; exit 1; }
 		echo "$r"; ldd "$r" 2>/dev/null | grep -o '/[^ ]*' || true
 	done
