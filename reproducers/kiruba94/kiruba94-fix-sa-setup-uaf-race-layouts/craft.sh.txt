@@ -1,0 +1,30 @@
+#!/bin/bash
+# craft_layouts.sh: make the damaged pool image for the #20330 layouts
+# reproducer (as root in the review VM; needs /var/tmp/sazap, TEST ONLY).
+# Pool "salay" on a 64M file: filesystem salay/fs (xattr=sa) with a file
+# owned by 1001, a directory, a symlink and an SA xattr (several SA layouts).
+# Then, exported, the SA layouts ZAP entry the ZAP cursor returns last is
+# rewritten as 8-byte integers (checksums valid), so sa_setup() adds the
+# other layouts before its lookup of that entry fails with EINVAL.
+set -eu
+P=salay D=/var/tmp/salay
+zpool destroy -f $P 2>/dev/null || true
+rm -f $D/d0 $D/cache $D/salay.img.gz; mkdir -p $D
+truncate -s 64M $D/d0
+zpool create -f -o cachefile=$D/cache -O mountpoint=/$P -O compression=lz4 $P $D/d0
+zfs create -o xattr=sa $P/fs
+M=/$P/fs
+echo hello > $M/file; chown 1001:1001 $M/file; mkdir $M/dir; ln -s file $M/link
+python3 -c "import os;os.setxattr('$M/file','user.a',b'1234')"
+zpool sync $P
+LAY=$(zdb -U $D/cache -dddd $P/fs $(zdb -U $D/cache -dddd $P/fs 1 | awk '$1=="SA_ATTRS"{print $3}') | awk '$1=="LAYOUTS"{print $3}')
+zdb -U $D/cache -dddd $P/fs $LAY | awk '$2=="=" && $1 ~ /^[0-9]+$/'
+LC=$(zdb -U $D/cache -dddd $P/fs $LAY | awk '$2=="=" && $1 ~ /^[0-9]+$/ {n=$1} END {print n}')
+LCV=$(zdb -U $D/cache -dddd $P/fs $LAY | awk -v n=$LC '$1==n && $2=="=" {for (i = 3; i <= NF; i++) if ($i ~ /^[0-9]+$/) printf "%s%s", (c++ ? "," : ""), $i}')
+echo "layouts ZAP object $LAY; cursor-last entry $LC = $LCV"
+cp $D/cache $D/cache.copy
+zpool export $P
+SAZAP_CACHE=$D/cache.copy /var/tmp/sazap $P $P/fs lay $LC 8 $LCV
+zdb -e -p $D -dddd $P/fs $LAY | awk '$2=="=" && $1 ~ /^[0-9]+$/'
+gzip -9 -c $D/d0 > $D/salay.img.gz
+ls -l $D/salay.img.gz; sha256sum $D/salay.img.gz

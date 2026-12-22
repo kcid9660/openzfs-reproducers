@@ -1,0 +1,217 @@
+/*
+ * sazap POOL DATASET OBJ NAME INTSZ VALUE[,VALUE...]|-
+ *
+ * TEST ONLY damage helper for the #20088 damage pass: through libzpool
+ * (block checksums stay valid), set NAME in ZAP object OBJ of DATASET to
+ * an array of INTSZ-byte integers (INTSZ 2 or 8), or remove it ("-").
+ * OBJ "sa" means the SA master node (from the ZPL master node's SA_ATTRS),
+ * "reg" the SA registry and "lay" the SA layouts ZAP.  Prints the old
+ * value.  The pool must be exported; SAZAP_CACHE names a copy of its
+ * cachefile taken while it was imported.  Based on
+ * repros/20116/zplprop_set.c.
+ */
+#include <sys/zfs_context.h>
+#include <sys/spa.h>
+#include <sys/spa_impl.h>
+#include <libzpool.h>
+#include <sys/dmu.h>
+#include <sys/dmu_tx.h>
+#include <sys/dmu_objset.h>
+#include <sys/zap.h>
+#include <sys/zfs_znode.h>
+#include <sys/sa.h>
+#include <sys/sa_impl.h>
+#include <sys/zfs_project.h>
+#include <sys/zfs_quota.h>
+#include <sys/zfs_sa.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+
+/* zpl_get_file_info() from module/zfs/zfs_quota.c (not in libzpool) */
+static int
+tool_get_file_info(dmu_object_type_t bonustype, const void *data,
+    zfs_file_info_t *zoi)
+{
+	/*
+	 * Is it a valid type of object to track?
+	 */
+	if (bonustype != DMU_OT_ZNODE && bonustype != DMU_OT_SA)
+		return (SET_ERROR(ENOENT));
+
+	zoi->zfi_project = ZFS_DEFAULT_PROJID;
+
+	/*
+	 * If we have a NULL data pointer
+	 * then assume the id's aren't changing and
+	 * return EEXIST to the dmu to let it know to
+	 * use the same ids
+	 */
+	if (data == NULL)
+		return (SET_ERROR(EEXIST));
+
+	if (bonustype == DMU_OT_ZNODE) {
+		const znode_phys_t *znp = data;
+		zoi->zfi_user = znp->zp_uid;
+		zoi->zfi_group = znp->zp_gid;
+		zoi->zfi_generation = znp->zp_gen;
+		return (0);
+	}
+
+	const sa_hdr_phys_t *sap = data;
+	if (sap->sa_magic == 0) {
+		/*
+		 * This should only happen for newly created files
+		 * that haven't had the znode data filled in yet.
+		 */
+		zoi->zfi_user = 0;
+		zoi->zfi_group = 0;
+		zoi->zfi_generation = 0;
+		return (0);
+	}
+
+	sa_hdr_phys_t sa = *sap;
+	boolean_t swap = B_FALSE;
+	if (sa.sa_magic == BSWAP_32(SA_MAGIC)) {
+		sa.sa_magic = SA_MAGIC;
+		sa.sa_layout_info = BSWAP_16(sa.sa_layout_info);
+		swap = B_TRUE;
+	}
+
+	if (unlikely(sa.sa_magic != SA_MAGIC))
+		return (SET_ERROR(EINVAL));
+
+	int hdrsize = sa_hdrsize(&sa);
+
+	if (unlikely(hdrsize < sizeof (sa_hdr_phys_t)))
+		return (SET_ERROR(EINVAL));
+
+	uintptr_t data_after_hdr = (uintptr_t)data + hdrsize;
+	zoi->zfi_user = *((uint64_t *)(data_after_hdr + SA_UID_OFFSET));
+	zoi->zfi_group = *((uint64_t *)(data_after_hdr + SA_GID_OFFSET));
+	zoi->zfi_generation = *((uint64_t *)(data_after_hdr + SA_GEN_OFFSET));
+	uint64_t flags = *((uint64_t *)(data_after_hdr + SA_FLAGS_OFFSET));
+	if (swap)
+		flags = BSWAP_64(flags);
+
+	if (flags & ZFS_PROJID) {
+		zoi->zfi_project =
+		    *((uint64_t *)(data_after_hdr + SA_PROJID_OFFSET));
+	}
+
+	if (swap) {
+		zoi->zfi_user = BSWAP_64(zoi->zfi_user);
+		zoi->zfi_group = BSWAP_64(zoi->zfi_group);
+		zoi->zfi_project = BSWAP_64(zoi->zfi_project);
+		zoi->zfi_generation = BSWAP_64(zoi->zfi_generation);
+	}
+	return (0);
+}
+
+static uint64_t
+resolve(objset_t *os, const char *s)
+{
+	uint64_t sa = 0, o = 0;
+	if (strcmp(s, "sa") && strcmp(s, "reg") && strcmp(s, "lay"))
+		return (strtoull(s, NULL, 0));
+	VERIFY0(zap_lookup(os, MASTER_NODE_OBJ, ZFS_SA_ATTRS, 8, 1, &sa));
+	if (strcmp(s, "sa") == 0)
+		return (sa);
+	VERIFY0(zap_lookup(os, sa, strcmp(s, "reg") == 0 ? SA_REGISTRY :
+	    SA_LAYOUTS, 8, 1, &o));
+	return (o);
+}
+
+int
+main(int argc, char **argv)
+{
+	objset_t *os;
+	dmu_tx_t *tx;
+	spa_t *spa;
+	int err;
+
+	if (argc != 7) {
+		fprintf(stderr, "usage: %s POOL DATASET OBJ|sa|reg|lay NAME "
+		    "INTSZ VALUE[,VALUE...]|-\n", argv[0]);
+		return (2);
+	}
+	int del = strcmp(argv[6], "-") == 0;
+	int isz = atoi(argv[5]);
+	uint64_t v8[64];
+	uint16_t v2[64];
+	int n = 0;
+	if (!del) {
+		char *p = argv[6];
+		while (p && *p && n < 64) {
+			uint64_t v = strtoull(p, &p, 0);
+			v8[n] = v;
+			v2[n] = (uint16_t)v;
+			n++;
+			if (*p == ',')
+				p++;
+		}
+	}
+
+	kernel_init(SPA_MODE_READ | SPA_MODE_WRITE);
+	dmu_objset_register_type(DMU_OST_ZFS, tool_get_file_info);
+	{
+		const char *cf = getenv("SAZAP_CACHE");
+		FILE *fp = cf ? fopen(cf, "r") : NULL;
+		static char buf[1 << 20];
+		size_t len = fp ? fread(buf, 1, sizeof (buf), fp) : 0;
+		nvlist_t *all, *cfg;
+		if (fp)
+			fclose(fp);
+		if (len == 0 || nvlist_unpack(buf, len, &all, 0) != 0 ||
+		    nvlist_lookup_nvlist(all, argv[1], &cfg) != 0) {
+			fprintf(stderr, "no config for %s\n", argv[1]);
+			return (1);
+		}
+		err = spa_import(argv[1], cfg, NULL, ZFS_IMPORT_NORMAL);
+		if (err) {
+			fprintf(stderr, "spa_import %s: %d\n", argv[1], err);
+			return (1);
+		}
+	}
+	VERIFY0(spa_open(argv[1], &spa, FTAG));
+	err = dmu_objset_own(argv[2], DMU_OST_ZFS, B_FALSE, B_TRUE, FTAG,
+	    &os);
+	if (err) {
+		fprintf(stderr, "own %s: %d\n", argv[2], err);
+		return (1);
+	}
+	uint64_t obj = resolve(os, argv[3]);
+	uint64_t isz0 = 0, cnt0 = 0;
+	err = zap_length(os, obj, argv[4], &isz0, &cnt0);
+	printf("obj %llu name %s: old intsz %llu count %llu (err %d)",
+	    (u_longlong_t)obj, argv[4], (u_longlong_t)isz0,
+	    (u_longlong_t)cnt0, err);
+	if (err == 0 && cnt0 <= 64) {
+		uint64_t o[64];
+		if (zap_lookup(os, obj, argv[4], isz0, cnt0, o) == 0) {
+			printf(" old");
+			for (int i = 0; i < cnt0; i++)
+				printf(" %llx", isz0 == 2 ?
+				    (u_longlong_t)((uint16_t *)o)[i] :
+				    (u_longlong_t)o[i]);
+		}
+	}
+	printf("\n");
+	tx = dmu_tx_create(os);
+	dmu_tx_hold_zap(tx, obj, !del, argv[4]);
+	VERIFY0(dmu_tx_assign(tx, DMU_TX_WAIT));
+	if (del)
+		err = zap_remove(os, obj, argv[4], tx);
+	else
+		err = zap_update(os, obj, argv[4], isz, n,
+		    isz == 2 ? (void *)v2 : (void *)v8, tx);
+	dmu_tx_commit(tx);
+	printf("%s obj %llu %s %s (%d x %d bytes) err %d\n", argv[2],
+	    (u_longlong_t)obj, argv[4], del ? "removed" : "updated", n, isz,
+	    err);
+	dmu_objset_disown(os, B_TRUE, FTAG);
+	spa_close(spa, FTAG);
+	VERIFY0(spa_export(argv[1], NULL, B_FALSE, B_FALSE));
+	kernel_fini();
+	return (err != 0);
+}
