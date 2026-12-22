@@ -1,0 +1,15 @@
+#!/demo/bin/ksh
+# sudo for the demo VM (no sudo, the demo runs as root): drop the options
+# test-runner and ZTS pass (-n, -E, -u USER, --preserve-env=...) and run
+# the command. Every ZTS test and callback runs as root. ksh, not busybox
+# sh, which would run its own applets (dmesg) instead of the PATH's.
+while [ $# -gt 0 ]; do
+	case "$1" in
+	-n | -E) shift ;;
+	-u | -Eu) shift 2 ;;
+	--preserve-env=*) shift ;;
+	--) shift; break ;;
+	*) break ;;
+	esac
+done
+exec "$@"
