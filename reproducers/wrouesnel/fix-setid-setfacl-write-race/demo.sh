@@ -3,12 +3,12 @@
 # A write by another user with write access clears S_ISUID/S_ISGID in the
 # znode's mode (z_mode) in its transaction; the inode's copy (i_mode) only
 # catches up when the write ends.  When the owner runs setfacl in between,
-# master's zpl_set_posix_acl() computes the new mode from the stale i_mode
-# and stores the set-id bits again: they are still on after the write has
-# completed, and after export/import.
+# master's zpl_set_posix_acl_mode() samples the set-id bits from the stale
+# i_mode and zfs_setattr() stores them again: they are still on after the
+# write has completed, and after export/import.
 #
 # The order is made deterministic the way the branch's ZTS test
-# (acl/posix/posix_006_pos) does it: a 32 MiB + 1 byte write at offset 0 is
+# (acl/posix/posix_011_pos) does it: a 32 MiB + 1 byte write at offset 0 is
 # two transactions (DMU_MAX_ACCESS / 2).  The first one (full records, no
 # reads) clears the set-id bits and sets the mtime; the second, one byte,
 # must read the last record, and zinject delays reads by 5 s.  Once the
