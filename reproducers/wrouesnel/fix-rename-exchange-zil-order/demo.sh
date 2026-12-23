@@ -18,9 +18,9 @@
 #   6. every name after replay, next to what it held before the crash
 #
 # Builds:
-#   bug  fix-rename-exchange-zil-order~1 (master + the ZTS test)
+#   bug  fix-rename-exchange-zil-order-r1223c~1 (master + the ZTS test)
 #        -> "RESULT BUG: renameat2 exchange/whiteout lost unsynced data after replay: ..."
-#   fix  fix-rename-exchange-zil-order
+#   fix  fix-rename-exchange-zil-order-r1223c
 #        -> "RESULT OK: data written before renameat2 exchange/whiteout survived replay"
 # Run as root:  /demo/demo.sh       under a minute.
 set -u
