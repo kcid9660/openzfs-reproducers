@@ -70,7 +70,7 @@ read them.
 | `ZTS_ITERATIONS` | `KIND=zts`: how many times one demo runs the tests (a flake: `RESULT BUG` if any run fails) |
 | `BLOCKED` | why this reproducer doesn't show its bug yet (docs/coverage.md): `builder/build.sh ids` and CI leave it out (`WITH_BLOCKED=1` includes it) |
 | `EXTRA_PKGS` | packages of the userland builder's distribution (at its snapshot) to unpack on the demo disk: their programs on `/demo/bin`, their libraries on `/demo/lib` |
-| `BASE` | `ext`: boot the extended base (the extended userland and the target's full kernel module tree, see "The extended base") instead of the minimal one. Only for a reproducer that a missing tool blocks. `uutils` (a tool variant, see "Tool variants"): the standard base with Ubuntu 26.04's Rust `mkdir` |
+| `BASE` | `ext`: boot the extended base (the extended userland and the target's full kernel module tree, see "The extended base") instead of the minimal one. Only for a reproducer that a missing tool blocks. `uutils` (a tool variant, see "Tool variants"): the standard base with Ubuntu 26.04's Rust `mkdir`. `systemd`: systemd as PID 1, for a bug in the boot (see "The systemd base") |
 | `PASS_ENV` | container environment variables the demo may read (space separated names): `podman run -e NAME=VALUE IMAGE` sets them, and the demo gets them in the VM with `eval "$(zr env)"` (see "Settings from the container's environment") |
 | `EXTRACT` | files or directories of the reproducer (space separated) that the image also holds as plain files in `/zfs-repro/repro/files/`, so they can be extracted without booting: `podman run --rm --entrypoint cat IMAGE /zfs-repro/repro/files/PATH` (they are on the demo disk, `/demo/PATH`, as well) |
 
@@ -256,6 +256,25 @@ The variant's layers are tagged `userland-U-VARIANT-HASH` and
 `io.github.wrouesnel.zfs-repro.base` is `VARIANT-HASH` (the variant
 userland's cache key), so changing it makes `scripts/build-local.sh` build
 the images again.
+
+### The systemd base
+
+`BASE='systemd'` boots an installed system with systemd as PID 1 and each
+build's own units, for bugs in what happens at boot. It is built like a tool
+variant (`userlands/ubuntu24-systemd`), for the Ubuntu targets only.
+`docs/systemd-base.md` has the design. A reproducer needs:
+
+- `BASE='systemd'` and `TOOLS='zed'` in `reproducer.conf`;
+- `payload.sh`, which calls `builder/in/systemd-units.sh` for each build (copy
+  `reproducers/behlendorf/no-udev-late-disk/payload.sh`; `PATCH=FILE`
+  applies a proposed change that is on no branch to the units);
+- a `demo.sh` in phases (`zr phase`): set up and reboot, then report each
+  boot. `. /usr/lib/zfs-repro/boot.sh` has `reboot_now`, `boot_report UNIT...`
+  and `list_cache POOL...`.
+
+`zfs.ko` isn't loaded when the demo starts. `systemctl reboot` (or `reboot`
+typed by hand) reboots cleanly and runs the demo again. `poweroff` leaves the
+pools imported, as on a real system.
 
 ## Stress suites and other companion reproducers
 

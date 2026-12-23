@@ -1,0 +1,11 @@
+--- a/etc/systemd/system/zfs-import@.service.in
++++ b/etc/systemd/system/zfs-import@.service.in
+@@ -9,7 +9,7 @@
+ Type=oneshot
+ RemainAfterExit=yes
+ EnvironmentFile=-@initconfdir@/zfs
+-ExecStart=@bindir@/sh -c '@sbindir@/zpool list $0 || @sbindir@/zpool import -N $ZPOOL_IMPORT_OPTS $0' %i
++ExecStart=@bindir@/sh -c '@sbindir@/zpool list $0 || @sbindir@/zpool import -N $ZPOOL_IMPORT_OPTS $0 || @sbindir@/zpool list $0' %I
+ 
+ [Install]
+ WantedBy=zfs-import.target
