@@ -12,7 +12,9 @@ COPY in/kernel-stage.sh /usr/local/bin/
 # ca-certificates first, from the image's own archive)
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates >/dev/null && \
     printf 'APT::Snapshot "%s";\n' "$SNAPSHOT" >/etc/apt/apt.conf.d/50snapshot && \
+    printf 'Package: *\nPin: origin snapshot.ubuntu.com\nPin-Priority: 1001\n' >/etc/apt/preferences.d/snapshot && \
     apt-get update -qq && \
+    apt-get -y -qq --allow-downgrades dist-upgrade >/dev/null && \
     apt-get install -y -qq --no-install-recommends \
 	build-essential autoconf automake libtool gawk pkg-config git curl \
 	libblkid-dev uuid-dev libudev-dev libssl-dev zlib1g-dev libaio-dev libattr1-dev \
