@@ -49,12 +49,15 @@
 # --check arguments, e.g. --runs 20), RESULTS_FILE, VERBOSE, REUSE_RESOLVED,
 # ZFS_REPRO_TRY_IMAGE (the repository of `try` images, default
 # localhost/openzfs-reproducers).
+# ZFS_REPRO_SRCURL: the source repository named in the images' labels
+# (default https://github.com/wrouesnel/openzfs-reproducers); a fork that
+# publishes its own images sets it to itself.
 set -euo pipefail
 T=$(cd "$(dirname "$0")/.." && pwd)
 IMAGE=${ZFS_REPRO_IMAGE:-ghcr.io/wrouesnel/openzfs-reproducers}
 WORK=${ZFS_REPRO_WORK:-$T/work}
 PODMAN=${PODMAN:-podman}
-SRCURL=https://github.com/wrouesnel/openzfs-reproducers
+SRCURL=${ZFS_REPRO_SRCURL:-https://github.com/wrouesnel/openzfs-reproducers}
 mkdir -p "$WORK"
 # `try` (a local working tree, docs/reproducer-format.md "Iterating on a
 # fix"): its one build is LABEL try, its outputs are under $WORK/try and its
